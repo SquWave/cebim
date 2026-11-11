@@ -1,43 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Plus, Trash2, ArrowUpCircle, ArrowDownCircle, Wallet as WalletIcon, CreditCard, Building2, ArrowRightLeft, Pencil, X, Check, HandCoins, Home, Utensils, Bus, Car, ShoppingBag, Film, HeartPulse, ChartNoAxesCombined, BanknoteArrowDown, IterationCw, ReceiptText, Filter, Calendar, Search } from 'lucide-react';
 import { formatDateForInput } from '../utils/formatters';
-
-const getPeriodForDate = (date, statementDay) => {
-    const d = new Date(date);
-    const day = parseInt(statementDay) || 1;
-    const m = d.getMonth();
-    const y = d.getFullYear();
-    const lastDay = new Date(y, m + 1, 0).getDate();
-    const actualDay = Math.min(day, lastDay);
-
-    if (d.getDate() <= actualDay) {
-        return { month: m, year: y };
-    } else {
-        let nextM = m + 1;
-        let nextY = y;
-        if (nextM > 11) { nextM = 0; nextY++; }
-        return { month: nextM, year: nextY };
-    }
-};
-
-const getPeriodBounds = (periodDef, statementDay) => {
-    const day = parseInt(statementDay) || 1;
-    const { month, year } = periodDef;
-
-    const endLastDay = new Date(year, month + 1, 0).getDate();
-    const endTargetDay = Math.min(day, endLastDay);
-    const end = new Date(year, month, endTargetDay, 23, 59, 59, 999);
-
-    let startMonth = month - 1;
-    let startYear = year;
-    if (startMonth < 0) { startMonth = 11; startYear--; }
-    
-    const startLastDay = new Date(startYear, startMonth + 1, 0).getDate();
-    const startTargetDay = Math.min(day, startLastDay);
-    const start = new Date(startYear, startMonth, startTargetDay + 1, 0, 0, 0, 0);
-
-    return { start, end };
-};
+import { getPeriodForDate, getPeriodBounds, getTransactionPeriod, isTransactionInPeriod, getInstallmentContribution } from '../utils/creditCardUtils';
 
 const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDeleteTransaction, accounts = [], onAddAccount, onUpdateAccount, onDeleteAccount, categories = [], privacyMode = false }) => {
 
@@ -46,7 +10,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     const [amount, setAmount] = useState('');
     const [description, setDescription] = useState('');
     const [category, setCategory] = useState('');
-    const [type, setType] = useState('expense');
+    const [type, setType] = useState('income');
     const [date, setDate] = useState(formatDateForInput()); // Default to current local datetime
     const [selectedAccountId, setSelectedAccountId] = useState('');
     const [toAccountId, setToAccountId] = useState('');
@@ -54,6 +18,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     const [installmentCount, setInstallmentCount] = useState('1');
     const [totalWithInterest, setTotalWithInterest] = useState('');
     const [useInterest, setUseInterest] = useState(false);
+    const [postponeToNextStatement, setPostponeToNextStatement] = useState(false);
 
     // Account State
     const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -97,84 +62,66 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
         const cardTransactions = safeTransactions.filter(t => t.accountId === acc.id && (t.type === 'expense' || t.type === 'income'));
         if (cardTransactions.length === 0) return [];
 
-        const getPeriodStartForDate = (date) => {
-            const periodDef = getPeriodForDate(date, statementDay);
-            return getPeriodBounds(periodDef, statementDay).start;
-        };
+        const currentPeriodDef = getPeriodForDate(today, statementDay);
 
-        const getInstallmentContribution = (tx, periodStart) => {
-            const iCount = Number(tx.installmentCount) || 1;
-            if (iCount <= 1) return 0;
-            const perInstallment = Number(tx.installmentAmount) || (Number(tx.amount) / iCount);
-            
-            const txPeriodDef = getPeriodForDate(tx.date, statementDay);
-            
-            const d = new Date(periodStart);
-            d.setDate(d.getDate() + 5);
-            const currentPeriodDef = getPeriodForDate(d, statementDay);
-            
-            const monthsDiff = (currentPeriodDef.year - txPeriodDef.year) * 12 +
-                             (currentPeriodDef.month - txPeriodDef.month);
-            
-            if (monthsDiff < 0 || monthsDiff >= iCount) return 0;
-            return perInstallment;
-        };
-
-        const calculatePeriodTotal = (pStart, pEnd) => {
+        const calculatePeriodTotal = (targetPeriodDef) => {
             return cardTransactions.reduce((sum, t) => {
-                const txDate = new Date(t.date);
-                const isTxInPeriod = txDate >= pStart && txDate <= pEnd;
-
                 if (t.type === 'income') {
-                    return isTxInPeriod ? sum - (Number(t.amount) || 0) : sum;
+                    return isTransactionInPeriod(t, targetPeriodDef, statementDay) ? sum - (Number(t.amount) || 0) : sum;
                 } else {
                     const iCount = Number(t.installmentCount) || 1;
                     if (iCount <= 1) {
-                        return isTxInPeriod ? sum + Number(t.amount) : sum;
+                        return isTransactionInPeriod(t, targetPeriodDef, statementDay) ? sum + Number(t.amount) : sum;
                     } else {
-                        return sum + getInstallmentContribution(t, pStart);
+                        return sum + getInstallmentContribution(t, targetPeriodDef, statementDay);
                     }
                 }
             }, 0);
         };
 
-        // Find the earliest transaction date
-        const dates = cardTransactions.map(t => new Date(t.date));
-        const earliest = new Date(Math.min(...dates));
-
-        // Generate periods from earliest to now
-        let periodEnd = new Date(today);
-        let periodStart = getCurrentPeriodStart(statementDay);
+        // Find earliest transaction period
+        const earliestPeriodDef = cardTransactions.reduce((earliest, t) => {
+            const p = getTransactionPeriod(t, statementDay);
+            if (!earliest) return p;
+            if (p.year < earliest.year || (p.year === earliest.year && p.month < earliest.month)) return p;
+            return earliest;
+        }, null);
 
         // Current period
-        const currentPeriodTxs = cardTransactions.filter(t => new Date(t.date) >= periodStart && new Date(t.date) <= periodEnd);
-        const currentPeriodExpenses = calculatePeriodTotal(periodStart, periodEnd);
+        const currentBounds = getPeriodBounds(currentPeriodDef, statementDay);
+        const currentPeriodTxs = cardTransactions.filter(t => isTransactionInPeriod(t, currentPeriodDef, statementDay));
+        const currentPeriodExpenses = calculatePeriodTotal(currentPeriodDef);
 
         periods.push({
             label: 'Bu Dönem',
-            start: periodStart,
-            end: periodEnd,
+            start: currentBounds.start,
+            end: currentBounds.end,
             total: currentPeriodExpenses,
             transactions: currentPeriodTxs
         });
 
         // Previous periods (up to 6 months back)
+        let curMonth = currentPeriodDef.month;
+        let curYear = currentPeriodDef.year;
+
         for (let i = 0; i < 6; i++) {
-            periodEnd = new Date(periodStart);
-            periodEnd.setMilliseconds(-1);
+            curMonth--;
+            if (curMonth < 0) { curMonth = 11; curYear--; }
+            const prevPeriodDef = { month: curMonth, year: curYear };
+            const prevBounds = getPeriodBounds(prevPeriodDef, statementDay);
 
-            periodStart = getPeriodStartForDate(periodEnd);
+            const periodTxs = cardTransactions.filter(t => isTransactionInPeriod(t, prevPeriodDef, statementDay));
+            const periodExpenses = calculatePeriodTotal(prevPeriodDef);
 
-            const periodTxs = cardTransactions.filter(t => new Date(t.date) >= periodStart && new Date(t.date) <= periodEnd);
-            const periodExpenses = calculatePeriodTotal(periodStart, periodEnd);
-
-            if (periodStart < earliest && periodExpenses <= 0) break;
+            if (earliestPeriodDef && (prevPeriodDef.year < earliestPeriodDef.year || (prevPeriodDef.year === earliestPeriodDef.year && prevPeriodDef.month < earliestPeriodDef.month)) && periodExpenses <= 0) {
+                break;
+            }
 
             if (periodExpenses > 0 || periodTxs.length > 0) {
                 periods.push({
-                    label: periodEnd.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' }),
-                    start: periodStart,
-                    end: periodEnd,
+                    label: prevBounds.end.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' }),
+                    start: prevBounds.start,
+                    end: prevBounds.end,
                     total: periodExpenses,
                     transactions: periodTxs
                 });
@@ -185,11 +132,9 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     };
 
     // Helper: Count how many periods have passed since a transaction date
-    const getPaidInstallments = (txDate, statementDay) => {
-        const tx = new Date(txDate);
+    const getPaidInstallments = (tx, statementDay) => {
         const today = new Date();
-
-        const txPeriod = getPeriodForDate(tx, statementDay);
+        const txPeriod = getTransactionPeriod(tx, statementDay);
         const todayPeriod = getPeriodForDate(today, statementDay);
 
         const monthsDiff = (todayPeriod.year - txPeriod.year) * 12 + (todayPeriod.month - txPeriod.month);
@@ -199,11 +144,12 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     // Derived State
     const accountBalances = useMemo(() => {
         const balances = {};
+        const today = new Date();
         accounts.forEach(acc => {
             if (acc.type === 'credit_card') {
                 const limit = Number(acc.creditLimit) || 0;
                 const statDay = acc.statementDay || 1;
-                const periodStart = getCurrentPeriodStart(statDay);
+                const currentPeriodDef = getPeriodForDate(today, statDay);
 
                 // Calculate remaining installment debt for all installment transactions
                 let totalRemainingDebt = 0;
@@ -219,18 +165,18 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                 // Installment transaction
                                 const totalAmount = Number(t.totalWithInterest) || Number(t.amount);
                                 const perInstallment = Number(t.installmentAmount) || (totalAmount / iCount);
-                                const paid = Math.min(getPaidInstallments(t.date, statDay), iCount);
+                                const paid = Math.min(getPaidInstallments(t, statDay), iCount);
                                 const remaining = totalAmount - (paid * perInstallment);
                                 totalRemainingDebt += Math.max(remaining, 0);
                             } else {
                                 // Single payment - only affects current period
-                                if (new Date(t.date) >= periodStart) {
+                                if (isTransactionInPeriod(t, currentPeriodDef, statDay)) {
                                     currentPeriodNonInstallment += Number(t.amount);
                                 }
                             }
                         } else if (t.type === 'income') {
                             // Gelir (İade) geldi ise ve GÜNCEL DÖNEMDE (hesap kesiminden sonra) ise limitimizi geri artıralım
-                            if (new Date(t.date) >= periodStart) {
+                            if (isTransactionInPeriod(t, currentPeriodDef, statDay)) {
                                 currentPeriodIncome += Number(t.amount);
                             }
                         }
@@ -478,6 +424,8 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
             date: new Date(date).toISOString(),
             accountId: selectedAccountId,
             toAccountId: type === 'transfer' ? toAccountId : null,
+            // Postpone to next statement (credit card only)
+            ...(isCreditCard && postponeToNextStatement ? { postponeToNextStatement: true } : {}),
             // Installment fields
             ...(isCreditCard && iCount > 1 ? {
                 installmentCount: iCount,
@@ -494,6 +442,8 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
         setInstallmentCount('1');
         setTotalWithInterest('');
         setUseInterest(false);
+        setPostponeToNextStatement(false);
+        setType('income');
         setDate(formatDateForInput());
         setIsAdding(false);
     };
@@ -501,7 +451,8 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     const handleEditTransaction = (transaction) => {
         setEditingTransaction({
             ...transaction,
-            date: formatDateForInput(transaction.date) // Format for datetime-local input
+            date: formatDateForInput(transaction.date), // Format for datetime-local input
+            postponeToNextStatement: !!transaction.postponeToNextStatement
         });
     };
 
@@ -521,6 +472,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
             ...editingTransaction,
             amount: Number(editingTransaction.amount),
             date: new Date(editingTransaction.date).toISOString(),
+            postponeToNextStatement: isEditCC ? !!editingTransaction.postponeToNextStatement : false,
             installmentCount: isEditCC && editICount > 1 ? editICount : null,
             installmentAmount: isEditCC && editICount > 1 ? editPerInstallment : null,
             totalWithInterest: isEditCC && editICount > 1 && editUseInterest ? editEffectiveTotal : null,
@@ -843,8 +795,8 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                 <form onSubmit={handleAddTransaction} className="p-4 bg-slate-900 rounded-xl border border-slate-800 animate-in fade-in slide-in-from-top-4">
                     <h3 className="text-lg font-semibold text-white mb-3">Yeni İşlem Ekle</h3>
                     <div className="flex gap-2 mb-4">
-                        <button type="button" onClick={() => setType('expense')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/50' : 'bg-slate-800 text-slate-400'}`}>Gider</button>
                         <button type="button" onClick={() => setType('income')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/50' : 'bg-slate-800 text-slate-400'}`}>Gelir</button>
+                        <button type="button" onClick={() => setType('expense')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/50' : 'bg-slate-800 text-slate-400'}`}>Gider</button>
                         <button type="button" onClick={() => setType('transfer')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'transfer' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/50' : 'bg-slate-800 text-slate-400'}`}>Transfer</button>
                     </div>
 
@@ -974,6 +926,25 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                     )}
                                 </div>
                             )}
+
+                        {/* Postpone to Next Statement Option for Credit Card */}
+                        {(type === 'expense' || type === 'income') && (() => {
+                            const selAcc = accounts.find(a => a.id === selectedAccountId);
+                            return selAcc && selAcc.type === 'credit_card';
+                        })() && (
+                            <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                <input
+                                    type="checkbox"
+                                    checked={postponeToNextStatement}
+                                    onChange={(e) => setPostponeToNextStatement(e.target.checked)}
+                                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                                />
+                                <div className="flex-1">
+                                    <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
+                                    <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
+                                </div>
+                            </label>
+                        )}
                         <input
                             type="datetime-local"
                             value={date}
@@ -1026,8 +997,8 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                         <h3 className="text-lg font-bold text-white mb-4">İşlemi Düzenle</h3>
                         <div className="space-y-3">
                             <div className="flex gap-2 mb-2">
-                                <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'expense' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border-rose-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Gider</button>
                                 <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'income' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Gelir</button>
+                                <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'expense' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border-rose-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Gider</button>
                                 <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'transfer' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'transfer' ? 'bg-blue-500/20 text-blue-400 border-blue-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Transfer</button>
                             </div>
 
@@ -1108,6 +1079,25 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                         )}
                                     </div>
                                 )}
+
+                            {/* Postpone to Next Statement Option for Credit Card */}
+                            {(editingTransaction.type === 'expense' || editingTransaction.type === 'income') && (() => {
+                                const editAcc = accounts.find(a => a.id === editingTransaction.accountId);
+                                return editAcc && editAcc.type === 'credit_card';
+                            })() && (
+                                <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                    <input
+                                        type="checkbox"
+                                        checked={editingTransaction.postponeToNextStatement || false}
+                                        onChange={(e) => setEditingTransaction({ ...editingTransaction, postponeToNextStatement: e.target.checked })}
+                                        className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                                    />
+                                    <div className="flex-1">
+                                        <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
+                                        <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
+                                    </div>
+                                </label>
+                            )}
                             <input
                                 type="datetime-local"
                                 value={editingTransaction.date}
@@ -1226,6 +1216,11 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                                 {t.installmentCount > 1 && (
                                                     <div className="text-[10px] text-purple-400 mt-0.5">
                                                         {t.installmentCount} Taksit • {privacyMode ? '₺***' : new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(t.installmentAmount)}/ay
+                                                    </div>
+                                                )}
+                                                {t.postponeToNextStatement && (
+                                                    <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20 mt-1">
+                                                        Sonraki Ekstre
                                                     </div>
                                                 )}
                                             </div>
@@ -1442,6 +1437,11 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                                                 {t.installmentCount > 1 && (
                                                                     <div className="text-[10px] text-purple-400 mt-0.5">
                                                                         {t.installmentCount} Taksit • {privacyMode ? '₺***' : new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(t.installmentAmount)}/ay
+                                                                    </div>
+                                                                )}
+                                                                {t.postponeToNextStatement && (
+                                                                    <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20 mt-1">
+                                                                        Sonraki Ekstre
                                                                     </div>
                                                                 )}
                                                             </div>

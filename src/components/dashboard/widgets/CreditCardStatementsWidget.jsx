@@ -1,91 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { CreditCard, ChevronDown, ChevronRight } from 'lucide-react';
 import { formatCurrency } from '../../../utils/formatters';
-
-const getPeriodForDate = (date, statementDay) => {
-    const d = new Date(date);
-    const day = parseInt(statementDay) || 1;
-    const m = d.getMonth();
-    const y = d.getFullYear();
-    const lastDay = new Date(y, m + 1, 0).getDate();
-    const actualDay = Math.min(day, lastDay);
-
-    if (d.getDate() <= actualDay) {
-        return { month: m, year: y };
-    } else {
-        let nextM = m + 1;
-        let nextY = y;
-        if (nextM > 11) { nextM = 0; nextY++; }
-        return { month: nextM, year: nextY };
-    }
-};
-
-const getPeriodBounds = (periodDef, statementDay) => {
-    const day = parseInt(statementDay) || 1;
-    const { month, year } = periodDef;
-
-    const endLastDay = new Date(year, month + 1, 0).getDate();
-    const endTargetDay = Math.min(day, endLastDay);
-    const end = new Date(year, month, endTargetDay, 23, 59, 59, 999);
-
-    let startMonth = month - 1;
-    let startYear = year;
-    if (startMonth < 0) { startMonth = 11; startYear--; }
-    
-    const startLastDay = new Date(startYear, startMonth + 1, 0).getDate();
-    const startTargetDay = Math.min(day, startLastDay);
-    const start = new Date(startYear, startMonth, startTargetDay + 1, 0, 0, 0, 0);
-
-    return { start, end };
-};
+import { getPeriodForDate, getPeriodBounds, getTransactionPeriod, isTransactionInPeriod, getInstallmentContribution } from '../../../utils/creditCardUtils';
 
 const CreditCardStatementsWidget = ({ transactions = [], accounts = [], privacyMode = false }) => {
     const [expandedCard, setExpandedCard] = useState(null);
 
     const creditCards = accounts.filter(a => a.type === 'credit_card');
-
-    const getPeriodStartForDate = (date, statementDay) => {
-        const periodDef = getPeriodForDate(date, statementDay);
-        return getPeriodBounds(periodDef, statementDay).start;
-    };
-
-    const getPeriodEnd = (periodStart, statementDay) => {
-        const d = new Date(periodStart);
-        d.setDate(d.getDate() + 5);
-        const periodDef = getPeriodForDate(d, statementDay);
-        return getPeriodBounds(periodDef, statementDay).end;
-    };
-
-    const shiftPeriod = (periodStart, monthDelta, statementDay) => {
-        const d = new Date(periodStart);
-        d.setDate(d.getDate() + 5);
-        const periodDef = getPeriodForDate(d, statementDay);
-        
-        let newMonth = periodDef.month + monthDelta;
-        let newYear = periodDef.year;
-        while (newMonth < 0) { newMonth += 12; newYear--; }
-        while (newMonth > 11) { newMonth -= 12; newYear++; }
-        
-        return getPeriodBounds({ month: newMonth, year: newYear }, statementDay).start;
-    };
-
-    const getInstallmentContribution = (tx, periodStart, statementDay) => {
-        const iCount = Number(tx.installmentCount) || 1;
-        if (iCount <= 1) return 0;
-        const perInstallment = Number(tx.installmentAmount) || (Number(tx.amount) / iCount);
-        
-        const txPeriodDef = getPeriodForDate(tx.date, statementDay);
-        
-        const d = new Date(periodStart);
-        d.setDate(d.getDate() + 5);
-        const currentPeriodDef = getPeriodForDate(d, statementDay);
-        
-        const monthsDiff = (currentPeriodDef.year - txPeriodDef.year) * 12 +
-                         (currentPeriodDef.month - txPeriodDef.month);
-        
-        if (monthsDiff < 0 || monthsDiff >= iCount) return 0;
-        return perInstallment;
-    };
 
     const cardData = useMemo(() => {
         const result = {};
@@ -95,66 +16,53 @@ const CreditCardStatementsWidget = ({ transactions = [], accounts = [], privacyM
             const statementDay = parseInt(card.statementDay) || 1;
             const limit = Number(card.creditLimit) || 0;
             const cardTxs = transactions.filter(t => t.accountId === card.id && t.type === 'expense');
-            const currentPeriodStart = getPeriodStartForDate(today, statementDay);
-            const currentPeriodEnd = getPeriodEnd(currentPeriodStart, statementDay);
+
+            const currentPeriodDef = getPeriodForDate(today, statementDay);
+            const currentBounds = getPeriodBounds(currentPeriodDef, statementDay);
 
             // Current period calculation
             const singleTotal = cardTxs
-                .filter(t => {
-                    const td = new Date(t.date);
-                    return (Number(t.installmentCount) || 1) <= 1 && td >= currentPeriodStart && td <= currentPeriodEnd;
-                })
+                .filter(t => (Number(t.installmentCount) || 1) <= 1 && isTransactionInPeriod(t, currentPeriodDef, statementDay))
                 .reduce((sum, t) => sum + Number(t.amount), 0);
 
             const installmentTotal = cardTxs
                 .filter(t => (Number(t.installmentCount) || 1) > 1)
-                .reduce((sum, t) => sum + getInstallmentContribution(t, currentPeriodStart, statementDay), 0);
+                .reduce((sum, t) => sum + getInstallmentContribution(t, currentPeriodDef, statementDay), 0);
 
             const currentIncome = transactions
-                .filter(t => t.accountId === card.id && t.type === 'income')
-                .filter(t => {
-                    const td = new Date(t.date);
-                    return td >= currentPeriodStart && td <= currentPeriodEnd;
-                })
+                .filter(t => t.accountId === card.id && t.type === 'income' && isTransactionInPeriod(t, currentPeriodDef, statementDay))
                 .reduce((sum, t) => sum + Number(t.amount), 0);
 
             const currentTotal = Math.round((singleTotal + installmentTotal - currentIncome) * 100) / 100;
 
             // Previous period for comparison
-            const prevStart = shiftPeriod(currentPeriodStart, -1, statementDay);
-            const prevEnd = getPeriodEnd(prevStart, statementDay);
+            let prevM = currentPeriodDef.month - 1;
+            let prevY = currentPeriodDef.year;
+            if (prevM < 0) { prevM = 11; prevY--; }
+            const prevPeriodDef = { month: prevM, year: prevY };
+
             const prevSingle = cardTxs
-                .filter(t => {
-                    const td = new Date(t.date);
-                    return (Number(t.installmentCount) || 1) <= 1 && td >= prevStart && td <= prevEnd;
-                })
+                .filter(t => (Number(t.installmentCount) || 1) <= 1 && isTransactionInPeriod(t, prevPeriodDef, statementDay))
                 .reduce((sum, t) => sum + Number(t.amount), 0);
             const prevInstallment = cardTxs
                 .filter(t => (Number(t.installmentCount) || 1) > 1)
-                .reduce((sum, t) => sum + getInstallmentContribution(t, prevStart, statementDay), 0);
+                .reduce((sum, t) => sum + getInstallmentContribution(t, prevPeriodDef, statementDay), 0);
             
             const prevIncome = transactions
-                .filter(t => t.accountId === card.id && t.type === 'income')
-                .filter(t => {
-                    const td = new Date(t.date);
-                    return td >= prevStart && td <= prevEnd;
-                })
+                .filter(t => t.accountId === card.id && t.type === 'income' && isTransactionInPeriod(t, prevPeriodDef, statementDay))
                 .reduce((sum, t) => sum + Number(t.amount), 0);
 
             const prevTotal = Math.round((prevSingle + prevInstallment - prevIncome) * 100) / 100;
 
-            const startStr = currentPeriodStart.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
-            const endStr = currentPeriodEnd.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
+            const startStr = currentBounds.start.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
+            const endStr = currentBounds.end.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' });
 
             // Calculate available limit (limit - remaining installment debt - current period single payments + current period income)
             let totalRemainingDebt = 0;
             let currentPeriodIncome = 0; // Bu dönem gelen iadeler limit açsın
             
-            // Re-filter incomes for the current period specifically
             transactions.filter(t => t.accountId === card.id && t.type === 'income').forEach(t => {
-                const td = new Date(t.date);
-                // İadeler sadece güncel hesaptaysa limiti geri getirir
-                if (td >= currentPeriodStart && td <= currentPeriodEnd) {
+                if (isTransactionInPeriod(t, currentPeriodDef, statementDay)) {
                     currentPeriodIncome += Number(t.amount);
                 }
             });
@@ -164,11 +72,7 @@ const CreditCardStatementsWidget = ({ transactions = [], accounts = [], privacyM
                 const totalAmt = Number(t.totalWithInterest) || Number(t.amount);
                 const perInst = Number(t.installmentAmount) || (totalAmt / iCount);
                 
-                const txPeriodDef = getPeriodForDate(t.date, statementDay);
-                const d = new Date(currentPeriodStart);
-                d.setDate(d.getDate() + 5);
-                const currentPeriodDef = getPeriodForDate(d, statementDay);
-                
+                const txPeriodDef = getTransactionPeriod(t, statementDay);
                 const paidMonths = (currentPeriodDef.year - txPeriodDef.year) * 12 + 
                                  (currentPeriodDef.month - txPeriodDef.month);
                 const paid = Math.min(Math.max(paidMonths, 0), iCount);
@@ -184,10 +88,7 @@ const CreditCardStatementsWidget = ({ transactions = [], accounts = [], privacyM
                 availableLimit: Math.round(availableLimit * 100) / 100,
                 periodLabel: `${startStr} – ${endStr}`,
                 utilizationPercent: limit > 0 ? Math.round(((limit - availableLimit) / limit) * 100) : 0,
-                txCount: cardTxs.filter(t => {
-                    const td = new Date(t.date);
-                    return td >= currentPeriodStart && td <= currentPeriodEnd;
-                }).length
+                txCount: cardTxs.filter(t => isTransactionInPeriod(t, currentPeriodDef, statementDay)).length
             };
         });
 

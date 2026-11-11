@@ -1,4 +1,6 @@
 
+import { computeAggregatedValues } from '../utils/assetHelpers';
+
 // Determine API base URL based on environment
 // In production (Vercel), use relative paths (/api/...)
 // In development, use localhost:3001
@@ -156,14 +158,36 @@ export const fetchMarketData = async (assets = []) => {
         // 2. Fetch Specific Asset Prices (Stocks & Funds) - Parallelized
         const specificPrices = {};
 
+        // Filter only active positions (or simple queries) to avoid fetching prices for closed/sold-out assets
+        const activeAssets = assets.filter(asset => {
+            if (!asset.lots && !asset.periods) return true;
+            try {
+                const { totalAmount } = computeAggregatedValues(asset);
+                return totalAmount > 0;
+            } catch {
+                return true;
+            }
+        });
+
+        // Deduplicate assets by type and clean name to avoid redundant fetches
+        const seen = new Set();
+        const uniqueActiveAssets = activeAssets.filter(asset => {
+            const cleanName = (asset.name || '').trim().toUpperCase();
+            if (!cleanName) return false;
+            const key = `${asset.type}:${cleanName}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+
         // Pre-fetch stock data if there are stocks
-        const hasStocks = assets.some(a => a.type === 'stock');
+        const hasStocks = uniqueActiveAssets.some(a => a.type === 'stock');
         if (hasStocks) {
             await fetchStockData();
         }
 
         // Create an array of promises for all asset price fetches
-        const fetchPromises = assets.map(async (asset) => {
+        const fetchPromises = uniqueActiveAssets.map(async (asset) => {
             const cleanName = (asset.name || '').trim().toUpperCase();
             if (!cleanName) return null;
 

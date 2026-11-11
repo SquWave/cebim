@@ -15,7 +15,7 @@ const QuickTransactionWidget = ({
 }) => {
     const [showForm, setShowForm] = useState(false);
     const [formData, setFormData] = useState({
-        type: 'expense',
+        type: 'income',
         amount: '',
         description: '',
         category: '',
@@ -53,16 +53,22 @@ const QuickTransactionWidget = ({
             transactionData.toAccountId = formData.toAccountId;
         }
 
+        const selectedAccount = accounts.find(a => a.id === formData.accountId);
+        if (selectedAccount?.type === 'credit_card' && formData.postponeToNextStatement) {
+            transactionData.postponeToNextStatement = true;
+        }
+
         onAddTransaction(transactionData);
 
         setFormData({
-            type: 'expense',
+            type: 'income',
             amount: '',
             description: '',
             category: '',
             accountId: '',
             toAccountId: '',
-            date: new Date().toISOString().slice(0, 16)
+            date: new Date().toISOString().slice(0, 16),
+            postponeToNextStatement: false
         });
         setShowForm(false);
     };
@@ -96,17 +102,17 @@ const QuickTransactionWidget = ({
                     <div className="flex gap-2">
                         <button
                             type="button"
-                            onClick={() => setFormData(f => ({ ...f, type: 'expense', category: '', toAccountId: '' }))}
-                            className={`flex-1 py-2 text-xs font-medium rounded-lg ${formData.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/50' : 'bg-slate-700 text-slate-400'}`}
-                        >
-                            Gider
-                        </button>
-                        <button
-                            type="button"
                             onClick={() => setFormData(f => ({ ...f, type: 'income', category: '', toAccountId: '' }))}
                             className={`flex-1 py-2 text-xs font-medium rounded-lg ${formData.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/50' : 'bg-slate-700 text-slate-400'}`}
                         >
                             Gelir
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setFormData(f => ({ ...f, type: 'expense', category: '', toAccountId: '' }))}
+                            className={`flex-1 py-2 text-xs font-medium rounded-lg ${formData.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/50' : 'bg-slate-700 text-slate-400'}`}
+                        >
+                            Gider
                         </button>
                         <button
                             type="button"
@@ -203,6 +209,22 @@ const QuickTransactionWidget = ({
                         className="w-full bg-slate-700 border border-slate-600 rounded-lg p-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-indigo-500"
                     />
 
+                    {/* Postpone toggle for credit card */}
+                    {formData.type !== 'transfer' && (() => {
+                        const selAcc = accounts.find(a => a.id === formData.accountId);
+                        return selAcc && selAcc.type === 'credit_card';
+                    })() && (
+                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-slate-700/40 rounded-lg text-xs text-slate-300">
+                            <input
+                                type="checkbox"
+                                checked={formData.postponeToNextStatement || false}
+                                onChange={(e) => setFormData(f => ({ ...f, postponeToNextStatement: e.target.checked }))}
+                                className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                            />
+                            <span>Sonraki ekstreye dahil et (Provizyon)</span>
+                        </label>
+                    )}
+
                     <button
                         type="submit"
                         className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors"
@@ -223,7 +245,14 @@ const QuickTransactionWidget = ({
                         <div key={tx.id} className="p-3 flex items-center gap-3">
                             {getTypeIcon(tx.type)}
                             <div className="flex-1 min-w-0">
-                                <div className="text-sm text-white truncate">{tx.category}</div>
+                                <div className="text-sm text-white truncate flex items-center gap-1.5">
+                                    <span>{tx.category}</span>
+                                    {tx.postponeToNextStatement && (
+                                        <span className="px-1 py-0.2 text-[9px] rounded font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                                            Sonraki Ekstre
+                                        </span>
+                                    )}
+                                </div>
                                 <div className="text-xs text-slate-500">
                                     {new Date(tx.date).toLocaleDateString('tr-TR')}
                                 </div>
