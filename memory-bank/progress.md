@@ -13,7 +13,7 @@
 
 ### Wallet & Finance
 - [x] Multi-account management (Cash, Bank, Credit Card)
-- [x] Credit Card statement cycle & limit tracking with provision rollover ("Sonraki ekstreye dahil et")
+- [x] Credit Card statement cycle & limit tracking with provision rollover ("Sonraki ekstreye dahil et" & "Önceki ekstreye dahil et")
 - [x] Expandable statement period transactions (accordion view with installment index & postponement badges)
 - [x] Income/Expense tracking with categories
 - [x] Transaction filtering and searching

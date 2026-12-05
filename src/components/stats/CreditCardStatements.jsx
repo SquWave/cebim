@@ -356,6 +356,11 @@ const CreditCardStatements = ({ transactions = [], accounts = [], privacyMode = 
                                                                                         Sonraki Ekstre
                                                                                     </span>
                                                                                 )}
+                                                                                {tx.includeInPreviousStatement && (
+                                                                                    <span className="text-[10px] font-medium text-sky-400 bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.5 rounded">
+                                                                                        Önceki Ekstre
+                                                                                    </span>
+                                                                                )}
                                                                             </div>
                                                                             <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
                                                                                 <span>{new Date(tx.date).toLocaleDateString('tr-TR', { day: 'numeric', month: 'short', year: 'numeric' })}</span>

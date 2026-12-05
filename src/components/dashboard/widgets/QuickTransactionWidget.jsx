@@ -54,8 +54,12 @@ const QuickTransactionWidget = ({
         }
 
         const selectedAccount = accounts.find(a => a.id === formData.accountId);
-        if (selectedAccount?.type === 'credit_card' && formData.postponeToNextStatement) {
-            transactionData.postponeToNextStatement = true;
+        if (selectedAccount?.type === 'credit_card') {
+            if (formData.type === 'income' && formData.includeInPreviousStatement) {
+                transactionData.includeInPreviousStatement = true;
+            } else if (formData.postponeToNextStatement) {
+                transactionData.postponeToNextStatement = true;
+            }
         }
 
         onAddTransaction(transactionData);
@@ -67,8 +71,9 @@ const QuickTransactionWidget = ({
             category: '',
             accountId: '',
             toAccountId: '',
-            date: new Date().toISOString().slice(0, 16),
-            postponeToNextStatement: false
+            date: formatDateForInput(),
+            postponeToNextStatement: false,
+            includeInPreviousStatement: false
         });
         setShowForm(false);
     };
@@ -109,14 +114,14 @@ const QuickTransactionWidget = ({
                         </button>
                         <button
                             type="button"
-                            onClick={() => setFormData(f => ({ ...f, type: 'expense', category: '', toAccountId: '' }))}
+                            onClick={() => setFormData(f => ({ ...f, type: 'expense', category: '', toAccountId: '', includeInPreviousStatement: false }))}
                             className={`flex-1 py-2 text-xs font-medium rounded-lg ${formData.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/50' : 'bg-slate-700 text-slate-400'}`}
                         >
                             Gider
                         </button>
                         <button
                             type="button"
-                            onClick={() => setFormData(f => ({ ...f, type: 'transfer', category: '' }))}
+                            onClick={() => setFormData(f => ({ ...f, type: 'transfer', category: '', includeInPreviousStatement: false, postponeToNextStatement: false }))}
                             className={`flex-1 py-2 text-xs font-medium rounded-lg ${formData.type === 'transfer' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/50' : 'bg-slate-700 text-slate-400'}`}
                         >
                             Transfer
@@ -124,12 +129,12 @@ const QuickTransactionWidget = ({
                     </div>
 
                     {/* Date & Amount */}
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 min-w-0">
                         <input
                             type="datetime-local"
                             value={formData.date}
                             onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))}
-                            className="flex-1 min-w-0 bg-slate-700 border border-slate-600 rounded-lg p-2 text-white text-sm focus:outline-none focus:border-indigo-500"
+                            className="block flex-1 min-w-0 max-w-full appearance-none bg-slate-700 border border-slate-600 rounded-lg p-2 text-white text-sm focus:outline-none focus:border-indigo-500"
                         />
                         <input
                             type="number"
@@ -209,20 +214,41 @@ const QuickTransactionWidget = ({
                         className="w-full bg-slate-700 border border-slate-600 rounded-lg p-2 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-indigo-500"
                     />
 
-                    {/* Postpone toggle for credit card */}
+                    {/* Statement shift toggles for credit card */}
                     {formData.type !== 'transfer' && (() => {
                         const selAcc = accounts.find(a => a.id === formData.accountId);
                         return selAcc && selAcc.type === 'credit_card';
                     })() && (
-                        <label className="flex items-center gap-2 cursor-pointer p-2 bg-slate-700/40 rounded-lg text-xs text-slate-300">
-                            <input
-                                type="checkbox"
-                                checked={formData.postponeToNextStatement || false}
-                                onChange={(e) => setFormData(f => ({ ...f, postponeToNextStatement: e.target.checked }))}
-                                className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
-                            />
-                            <span>Sonraki ekstreye dahil et (Provizyon)</span>
-                        </label>
+                        <div className="space-y-1.5">
+                            {formData.type === 'income' && (
+                                <label className="flex items-center gap-2 cursor-pointer p-2 bg-slate-700/40 rounded-lg text-xs text-slate-300">
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.includeInPreviousStatement || false}
+                                        onChange={(e) => setFormData(f => ({
+                                            ...f,
+                                            includeInPreviousStatement: e.target.checked,
+                                            postponeToNextStatement: e.target.checked ? false : f.postponeToNextStatement
+                                        }))}
+                                        className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-sky-500 shrink-0"
+                                    />
+                                    <span>Önceki ekstreye dahil et</span>
+                                </label>
+                            )}
+                            <label className="flex items-center gap-2 cursor-pointer p-2 bg-slate-700/40 rounded-lg text-xs text-slate-300">
+                                <input
+                                    type="checkbox"
+                                    checked={formData.postponeToNextStatement || false}
+                                    onChange={(e) => setFormData(f => ({
+                                        ...f,
+                                        postponeToNextStatement: e.target.checked,
+                                        includeInPreviousStatement: e.target.checked ? false : f.includeInPreviousStatement
+                                    }))}
+                                    className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                                />
+                                <span>Sonraki ekstreye dahil et (Provizyon)</span>
+                            </label>
+                        </div>
                     )}
 
                     <button
@@ -250,6 +276,11 @@ const QuickTransactionWidget = ({
                                     {tx.postponeToNextStatement && (
                                         <span className="px-1 py-0.2 text-[9px] rounded font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
                                             Sonraki Ekstre
+                                        </span>
+                                    )}
+                                    {tx.includeInPreviousStatement && (
+                                        <span className="px-1 py-0.2 text-[9px] rounded font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                                            Önceki Ekstre
                                         </span>
                                     )}
                                 </div>

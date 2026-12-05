@@ -19,6 +19,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
     const [totalWithInterest, setTotalWithInterest] = useState('');
     const [useInterest, setUseInterest] = useState(false);
     const [postponeToNextStatement, setPostponeToNextStatement] = useState(false);
+    const [includeInPreviousStatement, setIncludeInPreviousStatement] = useState(false);
 
     // Account State
     const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -415,6 +416,9 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
         const effectiveTotal = (isCreditCard && useInterest && totalWithInterest) ? Number(totalWithInterest) : numAmount;
         const perInstallment = iCount > 1 ? Math.round((effectiveTotal / iCount) * 100) / 100 : numAmount;
 
+        const isIncludePrev = isCreditCard && type === 'income' && includeInPreviousStatement;
+        const isPostponeNext = isCreditCard && !isIncludePrev && postponeToNextStatement;
+
         onAddTransaction({
             id: Date.now(),
             amount: numAmount,
@@ -424,8 +428,9 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
             date: new Date(date).toISOString(),
             accountId: selectedAccountId,
             toAccountId: type === 'transfer' ? toAccountId : null,
-            // Postpone to next statement (credit card only)
-            ...(isCreditCard && postponeToNextStatement ? { postponeToNextStatement: true } : {}),
+            // Statement shift options (credit card only)
+            ...(isPostponeNext ? { postponeToNextStatement: true } : {}),
+            ...(isIncludePrev ? { includeInPreviousStatement: true } : {}),
             // Installment fields
             ...(isCreditCard && iCount > 1 ? {
                 installmentCount: iCount,
@@ -443,6 +448,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
         setTotalWithInterest('');
         setUseInterest(false);
         setPostponeToNextStatement(false);
+        setIncludeInPreviousStatement(false);
         setType('income');
         setDate(formatDateForInput());
         setIsAdding(false);
@@ -452,7 +458,9 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
         setEditingTransaction({
             ...transaction,
             date: formatDateForInput(transaction.date), // Format for datetime-local input
-            postponeToNextStatement: !!transaction.postponeToNextStatement
+            postponeToNextStatement: !!transaction.postponeToNextStatement,
+            includeInPreviousStatement: !!transaction.includeInPreviousStatement,
+            useInterest: !!(transaction.totalWithInterest && Number(transaction.totalWithInterest) > 0)
         });
     };
 
@@ -462,21 +470,27 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
 
         const editAcc = accounts.find(a => a.id === editingTransaction.accountId);
         const isEditCC = editAcc && editAcc.type === 'credit_card';
-        const editICount = isEditCC ? (Number(editingTransaction.installmentCount) || 1) : 1;
+        const isEditCCExpense = isEditCC && editingTransaction.type === 'expense';
+        const editICount = isEditCCExpense ? (Number(editingTransaction.installmentCount) || 1) : 1;
         const editUseInterest = editingTransaction.useInterest || false;
-        const editTotalInterest = editUseInterest ? Number(editingTransaction.totalWithInterest) : null;
+        const editTotalInterest = (editUseInterest && Number(editingTransaction.totalWithInterest) > 0)
+            ? Number(editingTransaction.totalWithInterest)
+            : null;
         const editEffectiveTotal = editTotalInterest || Number(editingTransaction.amount);
         const editPerInstallment = editICount > 1 ? Math.round((editEffectiveTotal / editICount) * 100) / 100 : Number(editingTransaction.amount);
+        const isEditIncludePrev = isEditCC && editingTransaction.type === 'income' && !!editingTransaction.includeInPreviousStatement;
+        const isEditPostponeNext = isEditCC && !isEditIncludePrev && !!editingTransaction.postponeToNextStatement;
 
         const updatedTx = {
             ...editingTransaction,
             amount: Number(editingTransaction.amount),
             date: new Date(editingTransaction.date).toISOString(),
-            postponeToNextStatement: isEditCC ? !!editingTransaction.postponeToNextStatement : false,
-            installmentCount: isEditCC && editICount > 1 ? editICount : null,
-            installmentAmount: isEditCC && editICount > 1 ? editPerInstallment : null,
-            totalWithInterest: isEditCC && editICount > 1 && editUseInterest ? editEffectiveTotal : null,
-            installmentStartDate: isEditCC && editICount > 1 ? (editingTransaction.installmentStartDate || new Date(editingTransaction.date).toISOString()) : null,
+            postponeToNextStatement: isEditPostponeNext,
+            includeInPreviousStatement: isEditIncludePrev,
+            installmentCount: isEditCCExpense && editICount > 1 ? editICount : null,
+            installmentAmount: isEditCCExpense && editICount > 1 ? editPerInstallment : null,
+            totalWithInterest: isEditCCExpense && editICount > 1 && editTotalInterest ? editTotalInterest : null,
+            installmentStartDate: isEditCCExpense && editICount > 1 ? (editingTransaction.installmentStartDate || new Date(editingTransaction.date).toISOString()) : null,
         };
 
         // Remove useInterest from saved data (UI-only field)
@@ -792,7 +806,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
 
             {/* Add Transaction Form */}
             {isAdding && (
-                <form onSubmit={handleAddTransaction} className="p-4 bg-slate-900 rounded-xl border border-slate-800 animate-in fade-in slide-in-from-top-4">
+                <form onSubmit={handleAddTransaction} className="p-4 bg-slate-900 rounded-xl border border-slate-800 overflow-hidden animate-in fade-in slide-in-from-top-4">
                     <h3 className="text-lg font-semibold text-white mb-3">Yeni İşlem Ekle</h3>
                     <div className="flex gap-2 mb-4">
                         <button type="button" onClick={() => setType('income')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/50' : 'bg-slate-800 text-slate-400'}`}>Gelir</button>
@@ -800,7 +814,7 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                         <button type="button" onClick={() => setType('transfer')} className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${type === 'transfer' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/50' : 'bg-slate-800 text-slate-400'}`}>Transfer</button>
                     </div>
 
-                    <div className="space-y-3">
+                    <div className="space-y-3 min-w-0">
                         {accounts.length > 0 && (
                             <div className="flex gap-2">
                                 <div className="flex-1">
@@ -927,31 +941,55 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                 </div>
                             )}
 
-                        {/* Postpone to Next Statement Option for Credit Card */}
+                        {/* Statement Shift Options for Credit Card */}
                         {(type === 'expense' || type === 'income') && (() => {
                             const selAcc = accounts.find(a => a.id === selectedAccountId);
                             return selAcc && selAcc.type === 'credit_card';
                         })() && (
-                            <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
-                                <input
-                                    type="checkbox"
-                                    checked={postponeToNextStatement}
-                                    onChange={(e) => setPostponeToNextStatement(e.target.checked)}
-                                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
-                                />
-                                <div className="flex-1">
-                                    <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
-                                    <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
-                                </div>
-                            </label>
+                            <div className="space-y-2">
+                                {type === 'income' && (
+                                    <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                        <input
+                                            type="checkbox"
+                                            checked={includeInPreviousStatement}
+                                            onChange={(e) => {
+                                                setIncludeInPreviousStatement(e.target.checked);
+                                                if (e.target.checked) setPostponeToNextStatement(false);
+                                            }}
+                                            className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-sky-500 shrink-0"
+                                        />
+                                        <div className="flex-1">
+                                            <div className="text-xs font-medium text-slate-200">Önceki ekstreye dahil et</div>
+                                            <div className="text-[10px] text-slate-400">Kesim sonrası borç ödenmeden gelen kazanım ve iadeler için</div>
+                                        </div>
+                                    </label>
+                                )}
+                                <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                    <input
+                                        type="checkbox"
+                                        checked={postponeToNextStatement}
+                                        onChange={(e) => {
+                                            setPostponeToNextStatement(e.target.checked);
+                                            if (e.target.checked) setIncludeInPreviousStatement(false);
+                                        }}
+                                        className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                                    />
+                                    <div className="flex-1">
+                                        <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
+                                        <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
+                                    </div>
+                                </label>
+                            </div>
                         )}
-                        <input
-                            type="datetime-local"
-                            value={date}
-                            onChange={(e) => setDate(e.target.value)}
-                            className="w-full min-w-0 max-w-full bg-slate-800 border border-slate-700 rounded-lg p-3 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                            required
-                        />
+                        <div className="w-full min-w-0 overflow-hidden">
+                            <input
+                                type="datetime-local"
+                                value={date}
+                                onChange={(e) => setDate(e.target.value)}
+                                className="block w-full min-w-0 max-w-full appearance-none bg-slate-800 border border-slate-700 rounded-lg p-3 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                                required
+                            />
+                        </div>
                         <div className="relative z-20">
                             <input
                                 type="text"
@@ -993,9 +1031,9 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
             {/* Edit Transaction Modal/Form */}
             {editingTransaction && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4">
-                    <form onSubmit={handleSaveTransaction} className="bg-slate-900 p-6 rounded-2xl w-full max-w-sm border border-slate-800">
+                    <form onSubmit={handleSaveTransaction} className="bg-slate-900 p-6 rounded-2xl w-full max-w-sm border border-slate-800 overflow-hidden">
                         <h3 className="text-lg font-bold text-white mb-4">İşlemi Düzenle</h3>
-                        <div className="space-y-3">
+                        <div className="space-y-3 min-w-0">
                             <div className="flex gap-2 mb-2">
                                 <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'income' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Gelir</button>
                                 <button type="button" onClick={() => setEditingTransaction({ ...editingTransaction, type: 'expense' })} className={`flex-1 py-1.5 rounded-lg text-xs font-medium border ${editingTransaction.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border-rose-500/50' : 'bg-slate-800 text-slate-400 border-transparent'}`}>Gider</button>
@@ -1080,31 +1118,57 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                     </div>
                                 )}
 
-                            {/* Postpone to Next Statement Option for Credit Card */}
+                            {/* Statement Shift Options for Credit Card */}
                             {(editingTransaction.type === 'expense' || editingTransaction.type === 'income') && (() => {
                                 const editAcc = accounts.find(a => a.id === editingTransaction.accountId);
                                 return editAcc && editAcc.type === 'credit_card';
                             })() && (
-                                <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
-                                    <input
-                                        type="checkbox"
-                                        checked={editingTransaction.postponeToNextStatement || false}
-                                        onChange={(e) => setEditingTransaction({ ...editingTransaction, postponeToNextStatement: e.target.checked })}
-                                        className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
-                                    />
-                                    <div className="flex-1">
-                                        <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
-                                        <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
-                                    </div>
-                                </label>
+                                <div className="space-y-2">
+                                    {editingTransaction.type === 'income' && (
+                                        <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                            <input
+                                                type="checkbox"
+                                                checked={editingTransaction.includeInPreviousStatement || false}
+                                                onChange={(e) => setEditingTransaction({
+                                                    ...editingTransaction,
+                                                    includeInPreviousStatement: e.target.checked,
+                                                    ...(e.target.checked ? { postponeToNextStatement: false } : {})
+                                                })}
+                                                className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-sky-500 shrink-0"
+                                            />
+                                            <div className="flex-1">
+                                                <div className="text-xs font-medium text-slate-200">Önceki ekstreye dahil et</div>
+                                                <div className="text-[10px] text-slate-400">Kesim sonrası borç ödenmeden gelen kazanım ve iadeler için</div>
+                                            </div>
+                                        </label>
+                                    )}
+                                    <label className="flex items-center gap-2.5 cursor-pointer p-3 bg-slate-800/60 hover:bg-slate-800 rounded-lg border border-slate-700/60 transition-colors">
+                                        <input
+                                            type="checkbox"
+                                            checked={editingTransaction.postponeToNextStatement || false}
+                                            onChange={(e) => setEditingTransaction({
+                                                ...editingTransaction,
+                                                postponeToNextStatement: e.target.checked,
+                                                ...(e.target.checked ? { includeInPreviousStatement: false } : {})
+                                            })}
+                                            className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500 shrink-0"
+                                        />
+                                        <div className="flex-1">
+                                            <div className="text-xs font-medium text-slate-200">Sonraki ekstreye dahil et</div>
+                                            <div className="text-[10px] text-slate-400">Provizyonda sarkan veya kesim saatinden sonra yapılan harcamalar için</div>
+                                        </div>
+                                    </label>
+                                </div>
                             )}
-                            <input
-                                type="datetime-local"
-                                value={editingTransaction.date}
-                                onChange={(e) => setEditingTransaction({ ...editingTransaction, date: e.target.value })}
-                                className="w-full bg-slate-800 border border-slate-700 rounded-lg p-3 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                                required
-                            />
+                            <div className="w-full min-w-0 overflow-hidden">
+                                <input
+                                    type="datetime-local"
+                                    value={editingTransaction.date}
+                                    onChange={(e) => setEditingTransaction({ ...editingTransaction, date: e.target.value })}
+                                    className="block w-full min-w-0 max-w-full appearance-none bg-slate-800 border border-slate-700 rounded-lg p-3 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                                    required
+                                />
+                            </div>
                             <input
                                 type="text"
                                 placeholder="Açıklama"
@@ -1221,6 +1285,11 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                                 {t.postponeToNextStatement && (
                                                     <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20 mt-1">
                                                         Sonraki Ekstre
+                                                    </div>
+                                                )}
+                                                {t.includeInPreviousStatement && (
+                                                    <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20 mt-1">
+                                                        Önceki Ekstre
                                                     </div>
                                                 )}
                                             </div>
@@ -1351,22 +1420,22 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
 
                                     {/* Date Range Filter */}
                                     <div className="grid grid-cols-2 gap-2">
-                                        <div>
+                                        <div className="min-w-0 overflow-hidden">
                                             <label className="text-xs text-slate-400 block mb-1">Başlangıç</label>
                                             <input
                                                 type="date"
                                                 value={filterStartDate}
                                                 onChange={(e) => setFilterStartDate(e.target.value)}
-                                                className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
+                                                className="block w-full min-w-0 max-w-full appearance-none bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
                                             />
                                         </div>
-                                        <div>
+                                        <div className="min-w-0 overflow-hidden">
                                             <label className="text-xs text-slate-400 block mb-1">Bitiş</label>
                                             <input
                                                 type="date"
                                                 value={filterEndDate}
                                                 onChange={(e) => setFilterEndDate(e.target.value)}
-                                                className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
+                                                className="block w-full min-w-0 max-w-full appearance-none bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-indigo-500"
                                             />
                                         </div>
                                     </div>
@@ -1442,6 +1511,11 @@ const Wallet = ({ transactions = [], onAddTransaction, onUpdateTransaction, onDe
                                                                 {t.postponeToNextStatement && (
                                                                     <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20 mt-1">
                                                                         Sonraki Ekstre
+                                                                    </div>
+                                                                )}
+                                                                {t.includeInPreviousStatement && (
+                                                                    <div className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20 mt-1">
+                                                                        Önceki Ekstre
                                                                     </div>
                                                                 )}
                                                             </div>

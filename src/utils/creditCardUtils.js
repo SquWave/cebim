@@ -48,7 +48,8 @@ export const getPeriodBounds = (periodDef, statementDay) => {
 
 /**
  * Returns the effective statement period { month, year } for a transaction.
- * If tx.postponeToNextStatement is true, the period is shifted forward by 1 month.
+ * - If tx.postponeToNextStatement is true, the period is shifted forward by 1 month.
+ * - If tx.includeInPreviousStatement is true, the period is shifted backward by 1 month.
  */
 export const getTransactionPeriod = (tx, statementDay) => {
     const basePeriod = getPeriodForDate(tx.date, statementDay);
@@ -57,6 +58,12 @@ export const getTransactionPeriod = (tx, statementDay) => {
         let nextY = basePeriod.year;
         if (nextM > 11) { nextM = 0; nextY++; }
         return { month: nextM, year: nextY };
+    }
+    if (tx.includeInPreviousStatement) {
+        let prevM = basePeriod.month - 1;
+        let prevY = basePeriod.year;
+        if (prevM < 0) { prevM = 11; prevY--; }
+        return { month: prevM, year: prevY };
     }
     return basePeriod;
 };
